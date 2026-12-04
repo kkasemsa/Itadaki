@@ -8,6 +8,11 @@ The product spec and working rules are in @SPEC.md. Read it before changing anyt
 - History stores dishes as JSON inside `SavedPage` rather than as SwiftData models, so `Dish` stays a
   plain struct that the Linux tests can build. Changing `Dish`'s JSON keys breaks saved menus.
 
+## Measuring speed
+- `ScanMetrics` (pure, in `Models/`) holds one scan's timings; `ClaudeMenuAnalyzer` reports each HTTP
+  call to a `CallRecorder`, and `ScanViewModel` adds queue waits. Change one setting at a time and
+  compare reports before tuning anything for speed.
+
 ## Building and testing
 - App (needs a Mac): `xcodegen generate && xcodebuild -scheme Itadaki -destination 'platform=iOS Simulator,name=iPhone 16' test`
 - Logic tests without Xcode (Linux or macOS): `swift test`. `Package.swift` compiles only the

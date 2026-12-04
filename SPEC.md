@@ -39,7 +39,8 @@ Models/         Dish (plain Codable struct); SavedMenu, SavedPage (SwiftData)
 - Default model `claude-sonnet-5-5`; Settings offers Haiku 5.5, Sonnet 5.5, Opus 5.5, Fable 5.2 or a typed model id, and a thinking level (low / medium / high, default low).
 - Send each page as base64 JPEG (resize long edge ≈ 1568 px, quality 0.8).
 - Small text: a page is cut into 1–3 overlapping strips across its long edge (Settings, default 2). Each strip is sent in its own request together with the whole page for context; results are mapped back to page coordinates and items seen twice in an overlap are merged.
-- A read that finds nothing is retried once, one thinking level up. Photos under 900 px on the long edge are flagged before sending.
+- A read that finds nothing is retried once, one thinking level up.
+- Every scan is timed: image preparation, per-request queue wait and call time, tokens in and out, stop reason, request size, JSON repairs and effort retries, time to the first dish and to completion. The report is plain text, viewable from the scan screen (stopwatch) and kept for the last 30 scans in Settings, where it can be shared. Settings also switches the queue between 3 and 4 concurrent requests for A/B runs. Photos under 900 px on the long edge are flagged before sending.
 - Partly illegible pages return the items that can be read, with a note about the rest; nothing is guessed.
 - Ask for **JSON only**, matching this schema per page:
 

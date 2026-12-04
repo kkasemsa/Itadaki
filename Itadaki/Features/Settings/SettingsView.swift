@@ -6,6 +6,8 @@ struct SettingsView: View {
     @AppStorage(AppSettings.bahtPer100YenKey) private var bahtPer100Yen = 0.0
     @AppStorage(AppSettings.stripsKey) private var strips = AppSettings.defaultStrips
     @AppStorage(AppSettings.effortKey) private var effort = AnalysisEffort.low.rawValue
+    @AppStorage(AppSettings.concurrencyKey) private var concurrency = AppSettings.defaultConcurrency
+    @State private var showLog = false
     @AppStorage(AppSettings.sampleModeKey) private var sampleMode = false
     /// True when the user chose to type a model id that is not in the list.
     @State private var customModel = false
@@ -91,6 +93,18 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("ส่งพร้อมกัน", selection: $concurrency) {
+                        Text("3 คำขอ").tag(3)
+                        Text("4 คำขอ").tag(4)
+                    }
+                    Button("ดูบันทึกเวลา (\(AppSettings.scanLog.count))") { showLog = true }
+                } header: {
+                    Text("ทดลองความเร็ว")
+                } footer: {
+                    Text("แอปบันทึกเวลาแยกตามขั้นของการสแกน \(AppSettings.scanLogLimit) ครั้งล่าสุด ไว้เทียบผลเมื่อเปลี่ยนการตั้งค่าทีละอย่าง")
+                }
+
+                Section {
                     Toggle("โหมดตัวอย่าง", isOn: $sampleMode)
                 } footer: {
                     Text("แสดงเมนูตัวอย่างโดยไม่เรียก API ใช้ทดสอบหน้าจอ")
@@ -106,6 +120,10 @@ struct SettingsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("เสร็จ") { save() }
                 }
+            }
+            .sheet(isPresented: $showLog) {
+                ScanTimingView(reports: AppSettings.scanLog, onClear: AppSettings.clearScanLog)
+                    .tint(Theme.accent)
             }
             .alert("บันทึก API key ไม่สำเร็จ", isPresented: $saveFailed) {
                 Button("ตกลง", role: .cancel) {}

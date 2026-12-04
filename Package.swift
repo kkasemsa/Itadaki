@@ -15,6 +15,7 @@ let package = Package(
                 "Models/MenuSection.swift",
                 "Models/Order.swift",
                 "Models/Romaji.swift",
+                "Models/ScanMetrics.swift",
                 "Models/PriceFormatter.swift",
                 "Services/MenuAnalyzer.swift",
                 "Services/MenuPrompt.swift",

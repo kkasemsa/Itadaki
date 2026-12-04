@@ -11,6 +11,7 @@ struct ScanView: View {
     @Environment(\.modelContext) private var modelContext
     /// Set once the finished scan has been written to history.
     @State private var isSaved = false
+    @State private var showTiming = false
 
     init(images: [UIImage]) {
         _model = State(initialValue: ScanViewModel(images: images))
@@ -43,7 +44,20 @@ struct ScanView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Theme.paper, for: .navigationBar)
+        .sheet(isPresented: $showTiming) {
+            ScanTimingView(reports: model.metrics.map { [$0.report] } ?? [])
+        }
         .toolbar {
+            if model.metrics != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showTiming = true
+                    } label: {
+                        Label("เวลาที่ใช้", systemImage: "stopwatch")
+                    }
+                    .tint(Theme.ink)
+                }
+            }
             if isSaved {
                 ToolbarItem(placement: .topBarTrailing) {
                     Label("บันทึกในประวัติแล้ว", systemImage: "checkmark.circle.fill")

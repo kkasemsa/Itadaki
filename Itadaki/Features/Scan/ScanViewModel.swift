@@ -49,7 +49,6 @@ final class ScanViewModel {
 
     /// Photos with a long edge below this are almost never legible.
     static let minimumLongEdge: CGFloat = 900
-    static let maxConcurrentRequests = 3
     /// Most pages one scan accepts; each page is held in memory at working size.
     static let maximumPages = 8
 
@@ -59,11 +58,15 @@ final class ScanViewModel {
     private(set) var totalParts = 1
     /// True while re-reading, one effort level up, pages whose first read found nothing.
     private(set) var isSecondAttempt = false
+    /// Where the time went in the last finished scan.
+    private(set) var metrics: ScanMetrics?
 
     let sourceImages: [UIImage]
-    private let makeAnalyzer: (AnalysisEffort) -> MenuAnalyzer
+    private let makeAnalyzer: (AnalysisEffort, CallRecorder?) -> MenuAnalyzer
     private let strips: Int
     private let effort: AnalysisEffort
+    private let concurrency: Int
+    private let modelName: String
     private var hasStarted = false
     private var photoCache: [UUID: UIImage] = [:]
 
@@ -71,8 +74,12 @@ final class ScanViewModel {
         images: [UIImage],
         strips: Int = AppSettings.strips,
         effort: AnalysisEffort = AppSettings.effort,
-        makeAnalyzer: @escaping (AnalysisEffort) -> MenuAnalyzer = AppSettings.makeAnalyzer
+        concurrency: Int = AppSettings.concurrency,
+        modelName: String = AppSettings.modelName,
+        makeAnalyzer: @escaping (AnalysisEffort, CallRecorder?) -> MenuAnalyzer = AppSettings.makeAnalyzer
     ) {
+        self.concurrency = max(1, concurrency)
+        self.modelName = modelName
         self.sourceImages = Array(images.prefix(Self.maximumPages))
         self.strips = strips
         self.effort = effort
@@ -121,12 +128,25 @@ final class ScanViewModel {
         let tile: Int
     }
 
+    /// Timing state of the scan in progress.
+    private struct Timing {
+        let start = ContinuousClock.now
+        let date = Date()
+        let recorder = CallRecorder()
+        var jobs: [JobMetric] = []
+        var firstDish: Double?
+
+        var elapsed: Double { start.duration(to: .now).seconds }
+    }
+
     private func run() async {
         phase = .analyzing
         pages = []
         completedParts = 0
         isSecondAttempt = false
         photoCache = [:]
+        metrics = nil
+        var timing = Timing()
 
         let sources = sourceImages
         let strips = strips
@@ -138,6 +158,8 @@ final class ScanViewModel {
             return
         }
         pages = prepared.enumerated().map { PageState(id: $0.offset, image: $0.element.page) }
+        let prepareTime = timing.elapsed
+        var effortRetryPages = 0
 
         var parts = prepared.map { [PageAnalysis?](repeating: nil, count: $0.requests.count) }
         var errors = [Error?](repeating: nil, count: prepared.count)
@@ -146,7 +168,8 @@ final class ScanViewModel {
         }
 
         totalParts = allJobs.count
-        await read(allJobs, prepared: prepared, effort: effort, parts: &parts, errors: &errors)
+        await read(
+            allJobs, prepared: prepared, effort: effort, parts: &parts, errors: &errors, timing: &timing)
 
         // Pages whose first read came back empty get one more try, one level up.
         if let harder = effort.harder {
@@ -159,7 +182,9 @@ final class ScanViewModel {
                 completedParts = 0
                 totalParts = jobs.count
                 for page in emptyPages { pages[page].status = .reading }
-                await read(jobs, prepared: prepared, effort: harder, parts: &parts, errors: &errors)
+                effortRetryPages = emptyPages.count
+                await read(
+                    jobs, prepared: prepared, effort: harder, parts: &parts, errors: &errors, timing: &timing)
             }
         }
 
@@ -176,25 +201,38 @@ final class ScanViewModel {
             if case .failed(let message) = page.status { return message }
             return nil
         }
+        let result = ScanMetrics(
+            date: timing.date, model: modelName, effort: effort.rawValue, strips: strips,
+            concurrency: concurrency, pages: pages.count, dishes: allDishes.count,
+            prepare: prepareTime, firstDish: timing.firstDish, complete: timing.elapsed,
+            effortRetryPages: effortRetryPages, jobs: timing.jobs, calls: timing.recorder.all)
+        metrics = result
+        AppSettings.appendScanLog(result.report)
         phase = failures.count == pages.count ? .failed(failures.first ?? "") : .done
     }
 
-    /// Sends the given strips (at most three at a time), publishing each page's dishes
-    /// as its strips return.
+    /// Sends the given strips (at most `concurrency` at a time), publishing each page's
+    /// dishes as its strips return.
     private func read(
         _ jobs: [Job], prepared: [Prepared], effort: AnalysisEffort,
-        parts: inout [[PageAnalysis?]], errors: inout [Error?]
+        parts: inout [[PageAnalysis?]], errors: inout [Error?], timing: inout Timing
     ) async {
-        let analyzer = makeAnalyzer(effort)
+        let analyzer = makeAnalyzer(effort, timing.recorder)
         var remaining = Dictionary(grouping: jobs, by: \.page).mapValues(\.count)
+        let queuedAt = timing.elapsed
+        var startedAt: [Job: Double] = [:]
+        let start = timing.start
+        func label(_ job: Job) -> String { "p\(job.page + 1)s\(job.tile + 1)" }
 
         await withTaskGroup(of: (Job, Result<PageAnalysis, Error>).self) { group in
             var next = 0
             func addNext() {
                 let job = jobs[next]
                 next += 1
-                let request = prepared[job.page].requests[job.tile]
-                group.addTask {
+                var request = prepared[job.page].requests[job.tile]
+                request.label = label(job)
+                startedAt[job] = start.duration(to: .now).seconds
+                group.addTask { [request] in
                     do {
                         guard let page = try await analyzer.analyze([request]).first else {
                             throw MenuAnalyzerError.invalidResponse("no result for this part")
@@ -205,16 +243,26 @@ final class ScanViewModel {
                     }
                 }
             }
-            for _ in 0..<min(Self.maxConcurrentRequests, jobs.count) { addNext() }
+            for _ in 0..<min(concurrency, jobs.count) { addNext() }
             while let (job, outcome) = await group.next() {
                 completedParts += 1
+                var metric = JobMetric(
+                    label: label(job), effort: effort.rawValue, queuedAt: queuedAt,
+                    startedAt: startedAt[job] ?? queuedAt, endedAt: start.duration(to: .now).seconds,
+                    dishes: 0)
                 switch outcome {
                 case .success(let analysis):
+                    metric.dishes = analysis.dishes.count
                     parts[job.page][job.tile] = analysis
                     publish(merged(parts[job.page], prepared[job.page]), page: job.page)
+                    if timing.firstDish == nil, !analysis.dishes.isEmpty {
+                        timing.firstDish = start.duration(to: .now).seconds
+                    }
                 case .failure(let error):
+                    metric.error = "failed"
                     if errors[job.page] == nil { errors[job.page] = error }
                 }
+                timing.jobs.append(metric)
                 remaining[job.page, default: 1] -= 1
                 if remaining[job.page] == 0, pages[job.page].dishCount > 0 {
                     pages[job.page].status = .done

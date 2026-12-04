@@ -15,10 +15,13 @@ struct PageRequest: Sendable {
     /// JPEG of the whole page when `image` is only a strip of it, so headings and
     /// layout outside the strip are still visible.
     var overview: Data?
+    /// Name used for this request in timing reports, e.g. "p1s2".
+    var label: String
 
-    init(image: Data, overview: Data? = nil) {
+    init(image: Data, overview: Data? = nil, label: String = "") {
         self.image = image
         self.overview = overview
+        self.label = label
     }
 }
 

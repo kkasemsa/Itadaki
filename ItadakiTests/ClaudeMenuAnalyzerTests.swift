@@ -29,6 +29,7 @@ final class ClaudeMenuAnalyzerTests: XCTestCase {
     private func reply(text: String, stopReason: String = "end_turn") -> String {
         let object: [String: Any] = [
             "type": "message", "role": "assistant", "stop_reason": stopReason,
+            "usage": ["input_tokens": 3200, "output_tokens": 810],
             "content": [["type": "thinking", "thinking": ""], ["type": "text", "text": text]],
         ]
         return String(data: try! JSONSerialization.data(withJSONObject: object), encoding: .utf8)!
@@ -141,6 +142,33 @@ final class ClaudeMenuAnalyzerTests: XCTestCase {
         XCTAssertEqual(first["data"] as? String, overview.base64EncodedString())
         XCTAssertEqual(second["data"] as? String, strip.base64EncodedString())
         XCTAssertEqual((json["output_config"] as? [String: Any])?["effort"] as? String, "high")
+    }
+
+    func testRecorderGetsOneMetricPerCallIncludingRepairAndFailure() async throws {
+        let recorder = CallRecorder()
+        let stub = Stub([
+            (200, reply(text: #"{"dishes":[{"name_ja":"ラーメン"}],"notes_th":""}"#)),
+            (200, reply(text: MockMenuAnalyzer.fixtureJSON)),
+            (429, #"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#),
+        ])
+        let analyzer = ClaudeMenuAnalyzer(
+            apiKey: "sk-secret", effort: .medium, recorder: recorder, transport: stub.transport)
+
+        _ = try await analyzer.analyzePage(PageRequest(image: Data([1, 2, 3]), label: "p1s2"))
+        _ = try? await analyzer.analyzePage(PageRequest(image: Data([1]), label: "p2s1"))
+
+        let calls = recorder.all
+        XCTAssertEqual(calls.map(\.label), ["p1s2", "p1s2", "p2s1"])
+        XCTAssertEqual(calls.map(\.attempt), [1, 2, 1])
+        XCTAssertEqual(calls.map(\.status), [200, 200, 429])
+        XCTAssertEqual(calls[0].outputTokens, 810)
+        XCTAssertEqual(calls[0].inputTokens, 3200)
+        XCTAssertEqual(calls[0].stopReason, "end_turn")
+        XCTAssertEqual(calls[0].effort, "medium")
+        XCTAssertGreaterThan(calls[0].requestBytes, 0)
+        XCTAssertNil(calls[1].error)
+        XCTAssertEqual(calls[2].error, "rateLimited")
+        XCTAssertFalse(calls.contains { ($0.error ?? "").contains("sk-secret") })
     }
 
     func testEffortLevels() {

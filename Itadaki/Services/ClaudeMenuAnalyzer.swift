@@ -23,13 +23,17 @@ struct ClaudeMenuAnalyzer: MenuAnalyzer {
     let model: String
     let effort: AnalysisEffort
     let transport: Transport
+    /// When set, every HTTP call is timed and reported here.
+    let recorder: CallRecorder?
 
     init(
         apiKey: String,
         model: String = ClaudeMenuAnalyzer.defaultModel,
         effort: AnalysisEffort = .low,
+        recorder: CallRecorder? = nil,
         transport: Transport? = nil
     ) {
+        self.recorder = recorder
         self.effort = effort
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -88,7 +92,7 @@ struct ClaudeMenuAnalyzer: MenuAnalyzer {
         }
         var messages: [[String: Any]] = [["role": "user", "content": content]]
 
-        let first = try await send(messages: messages)
+        let first = try await send(messages: messages, label: page.label, attempt: 1)
         do {
             return try Self.decodePage(first)
         } catch let firstError {
@@ -99,7 +103,7 @@ struct ClaudeMenuAnalyzer: MenuAnalyzer {
                 "content": "Your previous reply could not be parsed: \(Self.describe(firstError)). "
                     + "Reply again with only the corrected JSON object for the same menu page.",
             ])
-            let second = try await send(messages: messages)
+            let second = try await send(messages: messages, label: page.label, attempt: 2)
             do {
                 return try Self.decodePage(second)
             } catch {
@@ -133,9 +137,40 @@ struct ClaudeMenuAnalyzer: MenuAnalyzer {
         return request
     }
 
-    /// Sends one Messages request and returns the concatenated text of the reply.
-    private func send(messages: [[String: Any]]) async throws -> String {
+    /// Sends one Messages request and returns the concatenated text of the reply,
+    /// reporting how the call went to `recorder`.
+    private func send(messages: [[String: Any]], label: String, attempt: Int) async throws -> String {
         let request = try makeRequest(messages: messages)
+        var metric = CallMetric(
+            label: label, effort: effort.rawValue, attempt: attempt,
+            requestBytes: request.httpBody?.count ?? 0)
+        let start = ContinuousClock.now
+        do {
+            let text = try await perform(request, metric: &metric)
+            metric.duration = start.duration(to: .now).seconds
+            recorder?.record(metric)
+            return text
+        } catch {
+            metric.duration = start.duration(to: .now).seconds
+            metric.error = Self.shortName(of: error)
+            recorder?.record(metric)
+            throw error
+        }
+    }
+
+    /// Short, key-free name of an error for timing reports.
+    private static func shortName(of error: Error) -> String {
+        switch error {
+        case MenuAnalyzerError.http(let status, _): return "http\(status)"
+        case MenuAnalyzerError.network: return "network"
+        case MenuAnalyzerError.invalidResponse: return "invalidResponse"
+        case let error as MenuAnalyzerError: return "\(error)"
+        case is CancellationError: return "cancelled"
+        default: return "error"
+        }
+    }
+
+    private func perform(_ request: URLRequest, metric: inout CallMetric) async throws -> String {
         let data: Data
         let response: HTTPURLResponse
         do {
@@ -148,6 +183,7 @@ struct ClaudeMenuAnalyzer: MenuAnalyzer {
             throw MenuAnalyzerError.network(error.localizedDescription)
         }
 
+        metric.status = response.statusCode
         guard (200..<300).contains(response.statusCode) else {
             let message = (try? JSONDecoder().decode(APIErrorEnvelope.self, from: data))?.error.message
                 ?? "ไม่ทราบสาเหตุ"
@@ -162,6 +198,9 @@ struct ClaudeMenuAnalyzer: MenuAnalyzer {
         guard let reply = try? JSONDecoder().decode(MessagesResponse.self, from: data) else {
             throw MenuAnalyzerError.invalidResponse("unexpected response body")
         }
+        metric.stopReason = reply.stopReason
+        metric.inputTokens = reply.usage?.inputTokens
+        metric.outputTokens = reply.usage?.outputTokens
         if reply.stopReason == "refusal" { throw MenuAnalyzerError.refused }
         if reply.stopReason == "max_tokens" { throw MenuAnalyzerError.truncated }
         return reply.content.compactMap { $0.type == "text" ? $0.text : nil }.joined()
@@ -210,12 +249,23 @@ private struct MessagesResponse: Decodable {
         let type: String
         let text: String?
     }
+    struct Usage: Decodable {
+        let inputTokens: Int?
+        let outputTokens: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case inputTokens = "input_tokens"
+            case outputTokens = "output_tokens"
+        }
+    }
     let content: [Block]
     let stopReason: String?
+    let usage: Usage?
 
     enum CodingKeys: String, CodingKey {
         case content
         case stopReason = "stop_reason"
+        case usage
     }
 }
 
