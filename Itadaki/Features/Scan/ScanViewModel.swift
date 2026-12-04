@@ -126,6 +126,9 @@ final class ScanViewModel {
     private struct Job: Hashable {
         let page: Int
         let tile: Int
+
+        /// Name of this request in timing reports, e.g. "p1s2".
+        var label: String { "p\(page + 1)s\(tile + 1)" }
     }
 
     /// Timing state of the scan in progress.
@@ -222,7 +225,6 @@ final class ScanViewModel {
         let queuedAt = timing.elapsed
         var startedAt: [Job: Double] = [:]
         let start = timing.start
-        func label(_ job: Job) -> String { "p\(job.page + 1)s\(job.tile + 1)" }
 
         await withTaskGroup(of: (Job, Result<PageAnalysis, Error>).self) { group in
             var next = 0
@@ -230,7 +232,7 @@ final class ScanViewModel {
                 let job = jobs[next]
                 next += 1
                 var request = prepared[job.page].requests[job.tile]
-                request.label = label(job)
+                request.label = job.label
                 startedAt[job] = start.duration(to: .now).seconds
                 group.addTask { [request] in
                     do {
@@ -247,7 +249,7 @@ final class ScanViewModel {
             while let (job, outcome) = await group.next() {
                 completedParts += 1
                 var metric = JobMetric(
-                    label: label(job), effort: effort.rawValue, queuedAt: queuedAt,
+                    label: job.label, effort: effort.rawValue, queuedAt: queuedAt,
                     startedAt: startedAt[job] ?? queuedAt, endedAt: start.duration(to: .now).seconds,
                     dishes: 0)
                 switch outcome {
